@@ -11,7 +11,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from clearscript.ingest.base import IngestAdapter, NormalizedTranscript, Segment
+from clearscript.ingest.base import NormalizedTranscript, Segment, TextAdapter
 
 _SPEAKER_PATTERNS = [
     re.compile(r"^\s*\[?(Speaker\s*\d+)\]?\s*[:：]\s*(.*)$", re.IGNORECASE),
@@ -22,16 +22,12 @@ _SPEAKER_PATTERNS = [
 _TIMESTAMP_PATTERN = re.compile(r"^\s*\[?(\d{1,2}:\d{2}(?::\d{2})?(?:\.\d+)?)\]?\s+")
 
 
-class TxtAdapter(IngestAdapter):
+class TxtAdapter(TextAdapter):
     name = "txt"
     extensions = (".txt",)
 
     def matches(self, path: Path, head: str) -> bool:
         return path.suffix.lower() in self.extensions
-
-    def parse(self, path: Path) -> NormalizedTranscript:
-        content = path.read_text(encoding="utf-8")
-        return self.parse_string(content, path)
 
     def parse_string(self, content: str, source_path: Path | None = None) -> NormalizedTranscript:
         """Parse raw text content (no file I/O). Used by the web UI for paste-in input."""

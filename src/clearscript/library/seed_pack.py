@@ -15,6 +15,11 @@ sessions stripped — but the canonicals/aliases are real.
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from clearscript.library.manager import Library
+
 # Format: (canonical, [aliases...], type, domain)
 SEED_TERMS: list[tuple[str, list[str], str | None, str | None]] = [
     # AI / ML companies and products
@@ -52,13 +57,13 @@ SEED_NEGATIVES: list[tuple[str, str | None, str | None, str]] = [
 ]
 
 
-def is_library_empty(library) -> bool:
+def is_library_empty(library: Library) -> bool:
     """Check if the library has any user-added content (terms or speakers)."""
     stats = library.stats()
     return (stats.get("terms", 0) == 0) and (stats.get("speakers", 0) == 0)
 
 
-def install_seed_pack(library, *, only_if_empty: bool = True) -> dict:
+def install_seed_pack(library: Library, *, only_if_empty: bool = True) -> dict:
     """Insert the seed pack into the library if appropriate.
 
     Returns a summary dict: ``{terms: int, negatives: int, skipped: bool}``.
