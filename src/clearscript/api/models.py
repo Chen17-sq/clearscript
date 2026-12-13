@@ -27,6 +27,7 @@ class RunResponse(BaseModel):
     model: str
     provider: str
     num_chunks: int = 1  # > 1 when the transcript was auto-chunked
+    self_review: dict[str, list[dict[str, object]]] | None = None
     project_slug: str | None = None  # set when the run was persisted to disk
 
 

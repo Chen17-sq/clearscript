@@ -64,3 +64,14 @@ class IngestAdapter(ABC):
     @abstractmethod
     def parse(self, path: Path) -> NormalizedTranscript:
         """Parse the file into a NormalizedTranscript."""
+
+
+class TextAdapter(IngestAdapter):
+    """Text formats share the same parser for files, paste and saved runs."""
+
+    def parse(self, path: Path) -> NormalizedTranscript:
+        return self.parse_string(path.read_text(encoding="utf-8-sig"), path)
+
+    @abstractmethod
+    def parse_string(self, content: str, source_path: Path | None = None) -> NormalizedTranscript:
+        """Parse decoded text, optionally retaining its file provenance."""

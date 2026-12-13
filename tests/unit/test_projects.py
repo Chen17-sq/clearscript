@@ -255,3 +255,16 @@ def test_create_rerun_of_uses_parent_slug_tail(tmp_path: Path) -> None:
     assert rerun.slug != orig.slug
     assert rerun.slug.endswith("-rerun")
     assert "acme-cto-interview" in rerun.slug
+
+
+def test_legacy_named_input_is_read_without_migrating_files(tmp_path: Path):
+    project = ProjectStore(tmp_path).create("legacy upload")
+    project.ensure_dirs()
+    filename = "会议记录.markdown"
+    original = project.raw_dir / filename
+    original.write_text("Speaker 1: test", encoding="utf-8")
+    project.write_meta({"format": "markdown", "input_filename": filename})
+    assert project.input_path() == original
+    assert project.read_input() == ("Speaker 1: test", "markdown")
+    assert project.detail()["raw_input"] == "Speaker 1: test"
+    assert list(project.raw_dir.iterdir()) == [original]

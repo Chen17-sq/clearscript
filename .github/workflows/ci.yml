@@ -84,9 +84,14 @@ jobs:
 
           from clearscript.api import create_app
           app = create_app()
-          route_count = len([r for r in app.routes if getattr(r, "methods", None)])
-          assert route_count >= 40, f"only {route_count} routes registered"
-          print(f"smoke OK — {route_count} routes, prompts load, data files present")
+          # Included routers may be lazy. Count the public operations across all routers.
+          paths = app.openapi()["paths"]
+          methods = {"get", "post", "put", "delete", "patch", "options", "head", "trace"}
+          route_count = sum(len(methods.intersection(item)) for item in paths.values())
+          assert route_count >= 40, f"only {route_count} operations registered"
+          assert "post" in paths["/api/run-stream"]
+          assert "post" in paths["/api/projects/{slug}/rerun"]
+          print(f"smoke OK — {route_count} operations, prompts load, data files present")
           EOF
 
       - name: CLI entrypoint smoke

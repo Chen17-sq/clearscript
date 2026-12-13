@@ -11,6 +11,7 @@ Each project lives under ``<projects_root>/<slug>/``::
     │   ├── transcript.md    # cleaned output
     │   └── transcript.docx  # generated on demand
     ├── change_log.json      # every edit the model made
+    ├── self_review.json     # review findings, when available
     └── suggestions.json     # Mode B library suggestions
 
 The pipeline writes through ``Project.save_run`` so swapping storage backends
@@ -50,6 +51,10 @@ class Project:
     @property
     def change_log_path(self) -> Path:
         return self.root / "change_log.json"
+
+    @property
+    def self_review_path(self) -> Path:
+        return self.root / "self_review.json"
 
     @property
     def suggestions_path(self) -> Path:
@@ -110,16 +115,21 @@ class Project:
         input_tokens: int,
         output_tokens: int,
         duration_sec: float | None = None,
+        num_chunks: int = 1,
+        rerun_of: str | None = None,
+        actual_cost: dict | None = None,
+        self_review: dict[str, list[dict[str, object]]] | None = None,
     ) -> None:
         """Persist a single pipeline run as the project's content."""
         self.ensure_dirs()
 
         ext = (format_ or "txt").lower()
-        if ext == "json" or ext == "txt" or ext == "md" or ext == "srt" or ext == "vtt":
-            input_name = f"input.{ext}"
-        else:
-            input_name = input_filename or f"input.{ext}"
-        input_path = self.raw_dir / input_name
+        if not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", ext):
+            raise ValueError("Invalid input format")
+        # Store all formats at a predictable path, including uploaded Word files.
+        # Keep the original filename as display metadata only.
+        input_path = self.raw_dir / f"input.{ext}"
+        input_name = (input_filename or "").replace("\\", "/").split("/")[-1] or input_path.name
         if input_bytes is not None:
             input_path.write_bytes(input_bytes)
         elif input_text is not None:
@@ -143,6 +153,13 @@ class Project:
             encoding="utf-8",
         )
 
+        if self_review is not None:
+            self.self_review_path.write_text(
+                json.dumps(self_review, ensure_ascii=False, indent=2), encoding="utf-8"
+            )
+        else:
+            self.self_review_path.unlink(missing_ok=True)
+
         self.write_meta(
             {
                 "slug": self.slug,
@@ -153,11 +170,14 @@ class Project:
                 "input_tokens": input_tokens,
                 "output_tokens": output_tokens,
                 "total_tokens": input_tokens + output_tokens,
+                "num_chunks": num_chunks,
                 "change_count": len(change_log),
                 "suggestion_count": len(suggestions),
                 "duration_sec": duration_sec,
                 "created_at": dt.datetime.now().isoformat(timespec="seconds"),
                 "input_filename": input_name,
+                **({"rerun_of": rerun_of} if rerun_of else {}),
+                **({"actual_cost": actual_cost} if actual_cost is not None else {}),
             }
         )
 
@@ -200,45 +220,58 @@ class Project:
             if self.suggestions_path.is_file()
             else []
         )
+        try:
+            review = json.loads(self.self_review_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            # Older projects have no review file. A failed review should never
+            # prevent opening the original and edited transcripts.
+            review = None
         briefing = (
             self.briefing_path.read_text(encoding="utf-8") if self.briefing_path.is_file() else ""
         )
-        # Best-effort raw input
-        raw_input = ""
-        for p in self.raw_dir.glob("input.*"):
-            try:
-                raw_input = p.read_text(encoding="utf-8")
-                break
-            except (UnicodeDecodeError, OSError):
-                # binary (e.g. .docx) — skip in detail; client downloads separately
-                break
+        original = self.read_input()
 
         return {
             **meta,
             "cleaned_markdown": cleaned_md,
             "change_log": change_log,
+            "self_review": review if isinstance(review, dict) else None,
             "suggestions": suggestions,
             "briefing": briefing,
-            "raw_input": raw_input,
+            "raw_input": original[0] if original else "",
         }
 
     def delete(self) -> None:
         if self.root.exists():
             shutil.rmtree(self.root)
 
-    def read_input(self) -> tuple[str, str] | None:
-        """Read the raw input text + format extension back.
+    def input_path(self) -> Path | None:
+        """Locate the stored input, including files saved under a legacy upload name."""
+        meta = self.read_meta()
+        ext = meta.get("format")
+        if isinstance(ext, str) and re.fullmatch(r"[a-zA-Z0-9_-]+", ext):
+            path = self.raw_dir / f"input.{ext.lower()}"
+            if path.is_file() and not path.is_symlink():
+                return path
+        legacy = meta.get("input_filename")
+        if isinstance(legacy, str) and Path(legacy).name == legacy and "\\" not in legacy:
+            path = self.raw_dir / legacy
+            if path.is_file() and not path.is_symlink():
+                return path
+        return next(
+            (p for p in sorted(self.raw_dir.glob("input.*")) if p.is_file() and not p.is_symlink()),
+            None,
+        )
 
-        Returns ``None`` for binary inputs (e.g. .docx) or missing files —
-        rerun is only meaningful when we can replay the original text.
-        """
-        for p in self.raw_dir.glob("input.*"):
-            ext = p.suffix.lstrip(".")
-            try:
-                return p.read_text(encoding="utf-8"), ext
-            except (UnicodeDecodeError, OSError):
-                return None
-        return None
+    def read_input(self) -> tuple[str, str] | None:
+        """Return the original text and its format for display and replay."""
+        path = self.input_path()
+        if path is None or path.suffix.lower() == ".docx":
+            return None
+        try:
+            return path.read_text(encoding="utf-8-sig"), path.suffix[1:].lower()
+        except (UnicodeDecodeError, OSError):
+            return None
 
     def read_briefing(self) -> str:
         if self.briefing_path.is_file():

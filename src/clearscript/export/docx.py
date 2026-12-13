@@ -122,5 +122,5 @@ def write_docx(markdown: str, output_path: Path, *, title: str | None = None) ->
         _yahei(p.add_run(stripped), size=11)
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    doc.save(output_path)
+    doc.save(str(output_path))
     return output_path

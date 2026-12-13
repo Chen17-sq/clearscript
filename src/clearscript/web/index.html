@@ -283,6 +283,7 @@
             <span class="diff-mark diff-l6 px-2 py-0.5 border border-ink">L6 punct</span>
           </div>
 
+          <details id="review-panel" class="mt-4 border-2 border-ink bg-white" hidden></details>
           <details class="mt-4 border-2 border-ink bg-white">
             <summary class="cursor-pointer px-4 py-2 font-bold uppercase tracking-widest text-xs bg-bg select-none">
               Change log <span id="changelog-count" class="ml-2 text-ink/60 font-mono">(0)</span>
@@ -572,6 +573,8 @@
             <div class="border-2 border-ink bg-white px-2 py-2"><div class="text-[10px] font-bold uppercase tracking-widest text-ink/60">Tokens</div><div id="pd-stat-tokens" class="font-mono font-black text-sm">—</div></div>
             <div class="border-2 border-ink bg-yellow px-2 py-2"><div class="text-[10px] font-bold uppercase tracking-widest text-ink/80">Changes</div><div id="pd-stat-changes" class="font-mono font-black text-sm">—</div></div>
           </div>
+
+          <details id="pd-review-panel" class="border-b-4 border-ink bg-white" hidden></details>
 
           <!-- Sub-tabs for content panels -->
           <nav class="border-b-4 border-ink bg-bg flex">
@@ -1419,6 +1422,7 @@
       }
 
       hideStatus(); setRunning(true);
+      renderReview($('review-panel'), null);
       // Reset textarea but keep it active — streaming deltas need to flow in.
       $('output-textarea').value = '';
       $('output-textarea').classList.remove('text-ink/40');
@@ -1589,6 +1593,7 @@
         const data = {
           edited_markdown: finalPayload.edited_markdown,
           change_log: finalPayload.change_log || [],
+          self_review: finalPayload.self_review,
           suggestions: finalPayload.suggestions || [],
           input_tokens: finalPayload.input_tokens,
           output_tokens: finalPayload.output_tokens,
@@ -1678,6 +1683,52 @@
         state.runAbort.abort();
       }
     }
+
+    // Only unapplied findings belong here. Accepted edits are in the change log.
+    function renderReview(panel, review) {
+      panel.replaceChildren();
+      panel.hidden = true;
+      panel.open = false;
+      if (!review) return;
+
+      const groups = [
+        ['data_conflicts', 'Conflicting data'],
+        ['promotions_to_user_review', 'Check this passage'],
+        ['rollbacks', 'Consider reverting'],
+        ['format_issues', 'Check formatting'],
+      ];
+      const formatValue = (value) => typeof value === 'string' ? value : JSON.stringify(value);
+      const list = document.createElement('ol');
+      list.className = 'divide-y divide-ink/20 max-h-[280px] overflow-auto panel-scroll';
+      for (const [key, label] of groups) {
+        if (!Array.isArray(review[key])) continue;
+        for (const item of review[key]) {
+          if (!item || (typeof item !== 'string' && !Object.keys(item).length)) continue;
+          const row = document.createElement('li');
+          row.className = 'px-4 py-3 text-sm break-words';
+          const heading = document.createElement('strong');
+          heading.className = 'text-[11px] uppercase tracking-widest';
+          heading.textContent = label;
+          const detail = document.createElement('p');
+          detail.className = 'whitespace-pre-wrap';
+          detail.textContent = typeof item === 'string' ? item : Object.entries(item)
+            .map(([field, value]) => {
+              const name = field === 'new_to_undo' ? 'Current text' : field.replaceAll('_', ' ');
+              const text = Array.isArray(value) ? value.map(formatValue).join(' · ') : formatValue(value);
+              return `${name.charAt(0).toUpperCase() + name.slice(1)}: ${text}`;
+            }).join('\n');
+          row.append(heading, detail);
+          list.append(row);
+        }
+      }
+      if (!list.childElementCount) return;
+      const summary = document.createElement('summary');
+      summary.className = 'cursor-pointer px-4 py-2 font-bold uppercase tracking-widest text-xs bg-yellow select-none';
+      summary.textContent = `Items to review (${list.childElementCount})`;
+      panel.append(summary, list);
+      panel.hidden = false;
+    }
+
     function renderResult(data, elapsed) {
       const ta = $('output-textarea');
       ta.value = data.edited_markdown || '';
@@ -1692,6 +1743,7 @@
       $('stat-changes').textContent = (data.change_log?.length || 0).toLocaleString();
       $('stat-chunks').textContent = (data.num_chunks || 1).toLocaleString();
       $('stat-time').textContent = elapsed + 's';
+      renderReview($('review-panel'), data.self_review);
       $('changelog-count').textContent = `(${data.change_log?.length || 0})`;
       $('changelog-pre').textContent = data.change_log?.length
         ? JSON.stringify(data.change_log, null, 2)
@@ -1955,6 +2007,7 @@
       $('output-diff').classList.add('text-ink/40');
       $('output-save-state').classList.add('hidden');
       $('changelog-pre').textContent = '';
+      renderReview($('review-panel'), null);
       $('changelog-count').textContent = '(0)';
       ['stat-in', 'stat-out', 'stat-changes', 'stat-chunks', 'stat-time'].forEach((id) => { $(id).textContent = '—'; });
       ['copy-btn', 'download-md-btn', 'download-docx-btn'].forEach((id) => { $(id).disabled = true; });
@@ -2476,6 +2529,7 @@
       $('pd-save-state').textContent = 'saved';
       $('pd-save-state').classList.add('hidden');
       $('pd-raw').textContent = d.raw_input || '(binary input — use ↓ raw to download)';
+      renderReview($('pd-review-panel'), d.self_review);
       $('pd-changelog').textContent = d.change_log?.length ? JSON.stringify(d.change_log, null, 2) : '(no changes)';
       $('pd-suggestions').textContent = d.suggestions?.length ? JSON.stringify(d.suggestions, null, 2) : '(no suggestions)';
       $('pd-briefing').textContent = d.briefing || '(no briefing supplied)';

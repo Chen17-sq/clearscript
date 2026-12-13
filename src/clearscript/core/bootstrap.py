@@ -15,11 +15,11 @@ catching up over 10 runs.
 
 from __future__ import annotations
 
-import json
 from collections.abc import Iterator
 from dataclasses import dataclass
 
-from clearscript.core.pipeline import Pipeline, StreamEvent
+from clearscript.core.edits import parse_json_list
+from clearscript.core.pipeline import StreamEvent
 from clearscript.ingest.base import NormalizedTranscript
 from clearscript.prompts import compose_bootstrap_prompt
 from clearscript.providers.base import ChatMessage, LLMProvider
@@ -140,20 +140,12 @@ def _parse_bootstrap_response(text: str) -> list[dict]:
     models do sometimes wrap in ```json``` or prepend a sentence. Reuse
     the pipeline's parser, then fall back to first ``[...]`` substring.
     """
-    parsed = Pipeline._parse_json_list(text)
+    parsed = parse_json_list(text)
     if parsed:
         return parsed
-    # Last-resort: scan for the first balanced array.
     start = text.find("[")
     end = text.rfind("]")
-    if start >= 0 and end > start:
-        try:
-            candidate = json.loads(text[start : end + 1])
-            if isinstance(candidate, list):
-                return [item for item in candidate if isinstance(item, dict)]
-        except json.JSONDecodeError:
-            pass
-    return []
+    return parse_json_list(text[start : end + 1]) if 0 <= start < end else []
 
 
 def bootstrap_from_transcripts(

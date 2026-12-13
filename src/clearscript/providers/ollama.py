@@ -3,11 +3,26 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 
 import httpx
 
+from clearscript.providers._options import DEFAULT_MAX_TOKENS, temperature, token_limit
 from clearscript.providers.base import ChatMessage, ChatResponse, _BaseProvider, time_ms
+
+
+def _payload(
+    messages: list[ChatMessage], model: str, options: Mapping[str, object], *, stream: bool
+) -> dict[str, object]:
+    return {
+        "model": model,
+        "messages": [{"role": m.role, "content": m.content} for m in messages],
+        "stream": stream,
+        "options": {
+            "temperature": temperature(options),
+            "num_predict": token_limit(options.get("max_tokens", DEFAULT_MAX_TOKENS)),
+        },
+    }
 
 
 class OllamaProvider(_BaseProvider):
@@ -18,15 +33,7 @@ class OllamaProvider(_BaseProvider):
         self._client = httpx.Client(timeout=600.0)
 
     def chat(self, messages: list[ChatMessage], model: str, **kwargs: object) -> ChatResponse:
-        payload = {
-            "model": model,
-            "messages": [{"role": m.role, "content": m.content} for m in messages],
-            "stream": False,
-            "options": {
-                "temperature": float(kwargs.get("temperature", 0.0)),  # type: ignore[arg-type]
-                "num_predict": int(kwargs.get("max_tokens", 8192)),  # type: ignore[arg-type]
-            },
-        }
+        payload = _payload(messages, model, kwargs, stream=False)
         start = time_ms()
         response = self._client.post(f"{self._base_url}/api/chat", json=payload)
         response.raise_for_status()
@@ -44,15 +51,7 @@ class OllamaProvider(_BaseProvider):
         )
 
     def stream(self, messages: list[ChatMessage], model: str, **kwargs: object) -> Iterator[str]:
-        payload = {
-            "model": model,
-            "messages": [{"role": m.role, "content": m.content} for m in messages],
-            "stream": True,
-            "options": {
-                "temperature": float(kwargs.get("temperature", 0.0)),  # type: ignore[arg-type]
-                "num_predict": int(kwargs.get("max_tokens", 8192)),  # type: ignore[arg-type]
-            },
-        }
+        payload = _payload(messages, model, kwargs, stream=True)
         with self._client.stream("POST", f"{self._base_url}/api/chat", json=payload) as response:
             response.raise_for_status()
             for line in response.iter_lines():

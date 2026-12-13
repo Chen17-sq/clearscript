@@ -21,7 +21,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from clearscript.ingest.base import IngestAdapter, NormalizedTranscript, Segment
+from clearscript.ingest.base import NormalizedTranscript, Segment, TextAdapter
 from clearscript.ingest.txt import TxtAdapter
 
 
@@ -171,16 +171,12 @@ def _safe_float(v) -> float | None:
         return None
 
 
-class JsonAdapter(IngestAdapter):
+class JsonAdapter(TextAdapter):
     name = "json"
     extensions = (".json",)
 
     def matches(self, path: Path, head: str) -> bool:
         return path.suffix.lower() in self.extensions
-
-    def parse(self, path: Path) -> NormalizedTranscript:
-        content = path.read_text(encoding="utf-8")
-        return self.parse_string(content, path)
 
     def parse_string(self, content: str, source_path: Path | None = None) -> NormalizedTranscript:
         try:

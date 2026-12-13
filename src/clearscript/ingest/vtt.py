@@ -10,8 +10,8 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from clearscript.ingest.base import IngestAdapter, NormalizedTranscript, Segment
-from clearscript.ingest.srt import _split_speaker
+from clearscript.ingest.base import NormalizedTranscript, Segment, TextAdapter
+from clearscript.ingest.subtitles import from_cues, split_speaker
 
 _TIMING_LINE = re.compile(
     r"^\s*(\d{1,2}:\d{2}(?::\d{2})?(?:\.\d{1,3})?)\s*-->\s*(\d{1,2}:\d{2}(?::\d{2})?(?:\.\d{1,3})?)"
@@ -32,18 +32,21 @@ def _hms_to_seconds(s: str) -> float:
     return float(parts[0])
 
 
-def _extract_voice_speaker(text: str) -> tuple[str | None, str]:
-    m = _VOICE_TAG_OPEN.search(text)
-    if not m:
-        return None, _OTHER_TAGS.sub("", text).strip()
-    speaker = m.group(1).strip()
-    cleaned = _VOICE_TAG_OPEN.sub("", text, count=1)
-    cleaned = _VOICE_TAG_CLOSE.sub("", cleaned)
-    cleaned = _OTHER_TAGS.sub("", cleaned)
-    return speaker, cleaned.strip()
+def _voices(text: str, start: float, end: float) -> list[Segment]:
+    """A single timed cue may contain several independently labelled speakers."""
+    parts = _VOICE_TAG_OPEN.split(text)
+    cues = []
+    if parts[0].strip():
+        speaker, body = split_speaker(parts[0])
+        cues.append(Segment(body, speaker, start, end))
+    for index in range(1, len(parts), 2):
+        speaker = parts[index].strip()
+        body = _OTHER_TAGS.sub("", _VOICE_TAG_CLOSE.sub("", parts[index + 1])).strip()
+        cues.append(Segment(body, speaker, start, end))
+    return cues
 
 
-class VttAdapter(IngestAdapter):
+class VttAdapter(TextAdapter):
     name = "vtt"
     extensions = (".vtt",)
 
@@ -52,11 +55,8 @@ class VttAdapter(IngestAdapter):
             return True
         return head.lstrip().startswith("WEBVTT")
 
-    def parse(self, path: Path) -> NormalizedTranscript:
-        return self.parse_string(path.read_text(encoding="utf-8"), path)
-
     def parse_string(self, content: str, source_path: Path | None = None) -> NormalizedTranscript:
-        cues: list[tuple[float, float, str]] = []  # (start, end, raw_text)
+        cues: list[Segment] = []
 
         # Split into blocks separated by blank lines, ignoring the "WEBVTT" header
         blocks = re.split(r"\r?\n\s*\r?\n", content.strip())
@@ -74,54 +74,6 @@ class VttAdapter(IngestAdapter):
             end = _hms_to_seconds(timing_match.group(2))
             text = " ".join(lines[timing_idx + 1 :]).strip()
             if text:
-                cues.append((start, end, text))
+                cues.extend(_voices(text, start, end))
 
-        segments: list[Segment] = []
-        seen_speakers: list[str] = []
-        current_speaker: str | None = None
-        current_lines: list[str] = []
-        current_start: float | None = None
-        current_end: float | None = None
-
-        def flush() -> None:
-            if current_lines:
-                segments.append(
-                    Segment(
-                        text=" ".join(s for s in current_lines if s),
-                        speaker_raw=current_speaker,
-                        start_sec=current_start,
-                        end_sec=current_end,
-                    )
-                )
-
-        for start, end, raw in cues:
-            voice_speaker, voice_body = _extract_voice_speaker(raw)
-            if voice_speaker:
-                speaker, body = voice_speaker, voice_body
-            else:
-                speaker, body = _split_speaker(raw)
-
-            if speaker is not None and speaker != current_speaker:
-                flush()
-                current_speaker = speaker
-                if speaker not in seen_speakers:
-                    seen_speakers.append(speaker)
-                current_lines = [body]
-                current_start = start
-                current_end = end
-            else:
-                if not current_lines:
-                    current_start = start
-                current_end = end
-                current_lines.append(body)
-
-        flush()
-
-        duration = cues[-1][1] if cues else None
-        return NormalizedTranscript(
-            segments=segments,
-            source_format=self.name,
-            source_path=source_path,
-            detected_speakers=seen_speakers,
-            duration_sec=duration,
-        )
+        return from_cues(cues, self.name, source_path)

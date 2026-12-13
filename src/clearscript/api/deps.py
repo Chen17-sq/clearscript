@@ -18,21 +18,8 @@ import os
 from fastapi import HTTPException
 
 from clearscript.config import Config, ensure_dirs, load_config
-from clearscript.ingest.json_ingest import JsonAdapter
-from clearscript.ingest.md import MdAdapter
-from clearscript.ingest.srt import SrtAdapter
-from clearscript.ingest.txt import TxtAdapter
-from clearscript.ingest.vtt import VttAdapter
 from clearscript.library import Library, install_seed_pack
-from clearscript.providers import build_provider
-
-FORMAT_ADAPTERS = {
-    "txt": TxtAdapter,
-    "md": MdAdapter,
-    "srt": SrtAdapter,
-    "vtt": VttAdapter,
-    "json": JsonAdapter,
-}
+from clearscript.providers import LLMProvider, build_provider
 
 
 class AppState:
@@ -65,7 +52,7 @@ class AppState:
 
     def resolve_pipeline_pieces(
         self, provider_name: str | None, model_name: str | None
-    ) -> tuple[object, str]:
+    ) -> tuple[LLMProvider, str]:
         c = self.cfg()
         try:
             provider_cfg = c.get_provider(provider_name)
