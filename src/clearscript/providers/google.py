@@ -2,9 +2,20 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
+from typing import TYPE_CHECKING
 
+from clearscript.providers._options import (
+    DEFAULT_MAX_TOKENS,
+    system_instruction,
+    temperature,
+    token_limit,
+)
 from clearscript.providers.base import ChatMessage, ChatResponse, _BaseProvider, time_ms
+
+if TYPE_CHECKING:
+    from google.generativeai.types.content_types import ContentDict
+    from google.generativeai.types.generation_types import GenerateContentResponse
 
 
 class GoogleProvider(_BaseProvider):
@@ -16,32 +27,36 @@ class GoogleProvider(_BaseProvider):
         genai.configure(api_key=api_key)
         self._genai = genai
 
-    def _build_history(
-        self, messages: list[ChatMessage]
-    ) -> tuple[str | None, list[dict[str, object]]]:
-        system_parts = [m.content for m in messages if m.role == "system"]
-        history = []
-        for m in messages:
-            if m.role == "system":
-                continue
-            role = "user" if m.role == "user" else "model"
-            history.append({"role": role, "parts": [m.content]})
-        return ("\n\n".join(system_parts) if system_parts else None, history)
-
-    def chat(self, messages: list[ChatMessage], model: str, **kwargs: object) -> ChatResponse:
-        system, history = self._build_history(messages)
-        gen_model = self._genai.GenerativeModel(model_name=model, system_instruction=system)
-        temperature = float(kwargs.get("temperature", 0.0))  # type: ignore[arg-type]
-        max_tokens = kwargs.get("max_output_tokens", 8192)
-
-        start = time_ms()
-        result = gen_model.generate_content(
+    def _generate(
+        self,
+        messages: list[ChatMessage],
+        model: str,
+        options: Mapping[str, object],
+        *,
+        stream: bool,
+    ) -> GenerateContentResponse:
+        history: list[ContentDict] = [
+            {"role": "user" if m.role == "user" else "model", "parts": [m.content]}
+            for m in messages
+            if m.role != "system"
+        ]
+        # Keep the Gemini-specific override while accepting the common pipeline option.
+        limit = options.get("max_output_tokens", options.get("max_tokens", DEFAULT_MAX_TOKENS))
+        gen_model = self._genai.GenerativeModel(
+            model_name=model, system_instruction=system_instruction(messages)
+        )
+        return gen_model.generate_content(
             history,
             generation_config={
-                "temperature": temperature,
-                "max_output_tokens": int(max_tokens),  # type: ignore[arg-type]
+                "temperature": temperature(options),
+                "max_output_tokens": token_limit(limit),
             },
+            stream=stream,
         )
+
+    def chat(self, messages: list[ChatMessage], model: str, **kwargs: object) -> ChatResponse:
+        start = time_ms()
+        result = self._generate(messages, model, kwargs, stream=False)
         latency = time_ms() - start
 
         text = result.text or ""
@@ -59,19 +74,6 @@ class GoogleProvider(_BaseProvider):
         )
 
     def stream(self, messages: list[ChatMessage], model: str, **kwargs: object) -> Iterator[str]:
-        system, history = self._build_history(messages)
-        gen_model = self._genai.GenerativeModel(model_name=model, system_instruction=system)
-        temperature = float(kwargs.get("temperature", 0.0))  # type: ignore[arg-type]
-        max_tokens = kwargs.get("max_output_tokens", 8192)
-
-        stream_iter = gen_model.generate_content(
-            history,
-            generation_config={
-                "temperature": temperature,
-                "max_output_tokens": int(max_tokens),  # type: ignore[arg-type]
-            },
-            stream=True,
-        )
-        for chunk in stream_iter:
+        for chunk in self._generate(messages, model, kwargs, stream=True):
             if chunk.text:
                 yield chunk.text

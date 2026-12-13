@@ -7,6 +7,7 @@ against this protocol, so swapping providers is config-only.
 from __future__ import annotations
 
 import time
+from abc import ABC, abstractmethod
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from typing import Literal, Protocol
@@ -61,13 +62,17 @@ class LLMProvider(Protocol):
         ...
 
 
-class _BaseProvider:
+class _BaseProvider(ABC):
     """Helper base for adapters that want a default ``stream`` impl built on ``chat``."""
 
     name: str = "base"
 
+    @abstractmethod
+    def chat(self, messages: list[ChatMessage], model: str, **kwargs: object) -> ChatResponse:
+        """Return a complete response for the default streaming fallback."""
+
     def stream(self, messages: list[ChatMessage], model: str, **kwargs: object) -> Iterator[str]:
-        response = self.chat(messages, model, **kwargs)  # type: ignore[attr-defined]
+        response = self.chat(messages, model, **kwargs)
         yield response.text
 
     def chat_with_progress(
@@ -82,7 +87,7 @@ class _BaseProvider:
         """
         accumulated = ""
         start = time_ms()
-        for delta in self.stream(messages, model, **kwargs):  # type: ignore[attr-defined]
+        for delta in self.stream(messages, model, **kwargs):
             accumulated += delta
             yield ("delta", delta)
         latency = time_ms() - start
