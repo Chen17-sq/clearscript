@@ -425,11 +425,7 @@ def projects_rerun(
     rerun captures the improved output as a new sibling project so you
     can diff the two runs and see what changed.
     """
-    from clearscript.ingest.json_ingest import JsonAdapter
-    from clearscript.ingest.md import MdAdapter
-    from clearscript.ingest.srt import SrtAdapter
-    from clearscript.ingest.txt import TxtAdapter
-    from clearscript.ingest.vtt import VttAdapter
+    from clearscript.ingest import parse_text
 
     cfg = load_config()
     ensure_dirs(cfg)
@@ -469,16 +465,8 @@ def projects_rerun(
         err_console.print(f"[red]{exc}[/red]")
         raise typer.Exit(2) from exc
 
-    adapters = {
-        "txt": TxtAdapter,
-        "md": MdAdapter,
-        "srt": SrtAdapter,
-        "vtt": VttAdapter,
-        "json": JsonAdapter,
-    }
-    adapter_cls = adapters.get(fmt, TxtAdapter)
     try:
-        transcript_obj = adapter_cls().parse_string(input_text)
+        transcript_obj = parse_text(input_text, fmt)
     except ValueError as exc:
         err_console.print(f"[red]Failed to parse stored input: {exc}[/red]")
         raise typer.Exit(2) from exc
@@ -506,14 +494,12 @@ def projects_rerun(
     new_project = store.create_rerun_of(slug)
     new_project.save_run(
         title=orig_meta.get("title"),
-        format_=fmt,
+        format_=transcript_obj.source_format,
         **result.as_dict(),
         input_text=input_text,
         briefing=briefing_text,
+        rerun_of=slug,
     )
-    meta = new_project.read_meta()
-    meta["rerun_of"] = slug
-    new_project.write_meta(meta)
 
     console.print(f"[green]✓[/green] new project: {new_project.slug}")
     console.print(f"[dim]changes: {len(result.change_log)} · "
@@ -618,8 +604,12 @@ def lib_bootstrap(
                 f"  [yellow]✗ #{event.data['index']}: {event.data['detail']}[/yellow]"
             )
         elif event.name == "complete":
-            candidates = event.data["candidates"]
-            errors = event.data.get("errors", [])
+            results = event.data.get("candidates")
+            failures = event.data.get("errors")
+            if isinstance(results, list):
+                candidates = [row for row in results if isinstance(row, dict)]
+            if isinstance(failures, list):
+                errors = [row for row in failures if isinstance(row, dict)]
             console.print(
                 f"\n[bold]Total tokens:[/bold] in={event.data['input_tokens']:,} "
                 f"out={event.data['output_tokens']:,}"

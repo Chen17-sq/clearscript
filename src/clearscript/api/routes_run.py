@@ -7,24 +7,33 @@ import tempfile
 import time
 from pathlib import Path
 
-from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
+from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 from fastapi.responses import Response, StreamingResponse
 
-from clearscript.api.deps import FORMAT_ADAPTERS, AppState
+from clearscript.api.deps import AppState
 from clearscript.api.models import (
     EstimateCostRequest,
     ExportRequest,
     RunRequest,
     RunResponse,
 )
-from clearscript.api.slugs import _slug_hint_from_input, _sse_format
-from clearscript.core.cost import actual_cost, estimate_cost
+from clearscript.api.slugs import _slug_hint_from_input
+from clearscript.api.streaming import stream_edit
+from clearscript.core.cost import estimate_cost
 from clearscript.core.pipeline import Pipeline
 from clearscript.export import write_docx
+from clearscript.ingest import NormalizedTranscript, parse_text, supported_extensions
 from clearscript.ingest import parse as parse_path
-from clearscript.ingest import supported_extensions
-from clearscript.ingest.txt import TxtAdapter
 from clearscript.storage import ProjectStore
+
+
+def _parse_request(req: RunRequest) -> NormalizedTranscript:
+    if not req.transcript.strip():
+        raise HTTPException(400, "Transcript is empty.")
+    try:
+        return parse_text(req.transcript, req.format)
+    except ValueError as exc:
+        raise HTTPException(400, f"Failed to parse {req.format!r}: {exc}") from exc
 
 
 def build_router(state: AppState) -> APIRouter:
@@ -92,17 +101,8 @@ def build_router(state: AppState) -> APIRouter:
 
     @router.post("/api/run", response_model=RunResponse)
     def run_pipeline(req: RunRequest) -> RunResponse:
-        if not req.transcript.strip():
-            raise HTTPException(400, "Transcript is empty.")
-
+        transcript_obj = _parse_request(req)
         llm, chosen_model = state.resolve_pipeline_pieces(req.provider, req.model)
-
-        fmt = (req.format or "txt").lower()
-        adapter_cls = FORMAT_ADAPTERS.get(fmt, TxtAdapter)
-        try:
-            transcript_obj = adapter_cls().parse_string(req.transcript)
-        except ValueError as exc:
-            raise HTTPException(400, f"Failed to parse {fmt!r}: {exc}") from exc
 
         return _run_with_transcript(
             transcript_obj,
@@ -110,12 +110,12 @@ def build_router(state: AppState) -> APIRouter:
             chosen_model,
             req.briefing or "",
             title=req.title,
-            format_=fmt,
+            format_=transcript_obj.source_format,
             save_input_text=req.transcript,
         )
 
     @router.post("/api/run-stream")
-    def run_pipeline_stream(req: RunRequest, request: Request) -> StreamingResponse:
+    def run_pipeline_stream(req: RunRequest) -> StreamingResponse:
         """Server-Sent Events version of /api/run.
 
         Emits events: ``plan``, ``chunk_start``, ``chunk_delta``,
@@ -126,107 +126,12 @@ def build_router(state: AppState) -> APIRouter:
         Same input contract as /api/run; same project persistence; same
         library side-effects. The only difference is the wire format.
         """
-        if not req.transcript.strip():
-            raise HTTPException(400, "Transcript is empty.")
-
+        transcript_obj = _parse_request(req)
         llm, chosen_model = state.resolve_pipeline_pieces(req.provider, req.model)
 
-        fmt = (req.format or "txt").lower()
-        adapter_cls = FORMAT_ADAPTERS.get(fmt, TxtAdapter)
-        try:
-            transcript_obj = adapter_cls().parse_string(req.transcript)
-        except ValueError as exc:
-            raise HTTPException(400, f"Failed to parse {fmt!r}: {exc}") from exc
-
-        def persist(final_result, t0: float) -> dict:
-            """Save the finished run as a project. Never raises — a
-            persistence failure must not kill the stream or lose the
-            in-memory result the client already received."""
-            project_slug = None
-            cost_payload = None
-            # Compute actual cost from real token counts so the UI can
-            # show "$X.XX actual" instead of just the pre-run estimate.
-            try:
-                p_cfg = state.cfg().get_provider(req.provider)
-                cost = actual_cost(
-                    provider_type=p_cfg.type,
-                    model=final_result.model,
-                    input_tokens=final_result.input_tokens,
-                    output_tokens=final_result.output_tokens,
-                )
-                cost_payload = cost.as_dict()
-            except Exception:
-                cost_payload = None
-
-            try:
-                duration = time.time() - t0
-                store = ProjectStore(state.cfg().projects_root)
-                slug_hint = _slug_hint_from_input(
-                    req.transcript,
-                    None,
-                    title=req.title,
-                    briefing=req.briefing,
-                )
-                project = store.create(slug_hint)
-                project.save_run(
-                    title=req.title,
-                    format_=fmt,
-                    **final_result.as_dict(),
-                    input_text=req.transcript,
-                    briefing=req.briefing or "",
-                    duration_sec=duration,
-                )
-                # Augment meta with the actual cost so it shows up later
-                # in the Projects tab / CLI without recomputation.
-                if cost_payload:
-                    meta = project.read_meta()
-                    meta["actual_cost"] = cost_payload
-                    project.write_meta(meta)
-                project_slug = project.slug
-            except Exception:
-                project_slug = None
-            return {"project_slug": project_slug, "actual_cost": cost_payload}
-
-        def event_stream():
-            t0 = time.time()
-            library = state.open_library()
-            saved_payload: dict | None = None
-            try:
-                pipeline = Pipeline(
-                    provider=llm,
-                    model=chosen_model,
-                    library=library,
-                    briefing_context=req.briefing or "",
-                )
-                for event in pipeline.iter_events(transcript_obj):
-                    payload = {k: v for k, v in event.data.items() if k != "result"}
-                    if event.name == "complete":
-                        # Persist BEFORE yielding 'complete': if the client
-                        # disconnects, GeneratorExit lands at the next yield
-                        # — the finished run must already be on disk by then.
-                        final_result = event.data.get("result")
-                        if final_result is not None:
-                            saved_payload = persist(final_result, t0)
-                    yield _sse_format(event.name, payload)
-            except Exception as exc:
-                yield _sse_format("error", {"detail": f"pipeline error: {exc}"})
-                return
-            finally:
-                library.close()
-
-            yield _sse_format(
-                "saved",
-                saved_payload or {"project_slug": None, "actual_cost": None},
-            )
-
-        return StreamingResponse(
-            event_stream(),
-            media_type="text/event-stream",
-            headers={
-                "Cache-Control": "no-cache",
-                "X-Accel-Buffering": "no",  # disable nginx buffering if reverse-proxied
-                "Connection": "keep-alive",
-            },
+        return stream_edit(
+            state, transcript_obj, llm=llm, model=chosen_model, provider=req.provider,
+            input_text=req.transcript, title=req.title, briefing=req.briefing or "",
         )
 
     @router.post("/api/run-file", response_model=RunResponse)
@@ -261,14 +166,13 @@ def build_router(state: AppState) -> APIRouter:
             except ValueError as exc:
                 raise HTTPException(400, f"Failed to parse {suffix}: {exc}") from exc
 
-            fmt = suffix.lstrip(".").lower()
             return _run_with_transcript(
                 transcript_obj,
                 llm,
                 chosen_model,
                 briefing or "",
                 title=title,
-                format_=fmt,
+                format_=transcript_obj.source_format,
                 save_input_bytes=file_bytes,
                 save_input_filename=file.filename,
             )

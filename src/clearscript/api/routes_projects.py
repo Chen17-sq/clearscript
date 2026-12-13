@@ -4,18 +4,15 @@ from __future__ import annotations
 
 import contextlib
 import difflib
-import time
 
-from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import Response, StreamingResponse
 
-from clearscript.api.deps import FORMAT_ADAPTERS, AppState
+from clearscript.api.deps import AppState
 from clearscript.api.models import RerunRequest, UpdateTranscriptRequest
-from clearscript.api.slugs import _sse_format
-from clearscript.core.cost import actual_cost
-from clearscript.core.pipeline import Pipeline
+from clearscript.api.streaming import stream_edit
 from clearscript.export import write_docx
-from clearscript.ingest.txt import TxtAdapter
+from clearscript.ingest import parse_text
 from clearscript.storage import ProjectStore
 
 
@@ -124,7 +121,7 @@ def build_router(state: AppState) -> APIRouter:
         }
 
     @router.post("/api/projects/{slug}/rerun")
-    def project_rerun(slug: str, req: RerunRequest, request: Request) -> StreamingResponse:
+    def project_rerun(slug: str, req: RerunRequest) -> StreamingResponse:
         """Re-run the editing pipeline on an existing project's raw input.
 
         The original input + briefing are loaded from disk, the pipeline
@@ -160,105 +157,22 @@ def build_router(state: AppState) -> APIRouter:
         # The fallback in step 2 protects users who rename providers or
         # remove the one they used — the rerun stays runnable.
         configured = set(state.cfg().providers)
-        if req.provider:
-            provider_choice = req.provider
-        elif orig_meta.get("provider") in configured:
-            provider_choice = orig_meta.get("provider")
-        else:
-            provider_choice = None  # let resolve fall through to default
+        original_provider = orig_meta.get("provider")
+        provider_choice = req.provider or (
+            original_provider if isinstance(original_provider, str) and original_provider in configured else None
+        )
 
         model_choice = req.model or orig_meta.get("model")
         llm, chosen_model = state.resolve_pipeline_pieces(provider_choice, model_choice)
 
-        adapter_cls = FORMAT_ADAPTERS.get(fmt, TxtAdapter)
         try:
-            transcript_obj = adapter_cls().parse_string(input_text)
+            transcript_obj = parse_text(input_text, fmt)
         except ValueError as exc:
             raise HTTPException(400, f"Failed to re-parse {fmt!r}: {exc}") from exc
 
-        def persist(final_result, t0: float) -> dict:
-            """Save the rerun as a sibling project. Never raises."""
-            new_slug: str | None = None
-            cost_payload = None
-            try:
-                p_cfg = state.cfg().get_provider(provider_choice)
-                cost = actual_cost(
-                    provider_type=p_cfg.type,
-                    model=final_result.model,
-                    input_tokens=final_result.input_tokens,
-                    output_tokens=final_result.output_tokens,
-                )
-                cost_payload = cost.as_dict()
-            except Exception:
-                cost_payload = None
-
-            try:
-                duration = time.time() - t0
-                new_project = store.create_rerun_of(slug)
-                new_project.save_run(
-                    title=title,
-                    format_=fmt,
-                    **final_result.as_dict(),
-                    input_text=input_text,
-                    briefing=briefing_text,
-                    duration_sec=duration,
-                )
-                # Stamp the provenance back-link so the UI can show
-                # "rerun of <orig>" and link between siblings.
-                meta = new_project.read_meta()
-                meta["rerun_of"] = slug
-                if cost_payload:
-                    meta["actual_cost"] = cost_payload
-                new_project.write_meta(meta)
-                new_slug = new_project.slug
-            except Exception:
-                new_slug = None
-            return {
-                "project_slug": new_slug,
-                "rerun_of": slug,
-                "actual_cost": cost_payload,
-            }
-
-        def event_stream():
-            t0 = time.time()
-            library = state.open_library()
-            saved_payload: dict | None = None
-            try:
-                pipeline = Pipeline(
-                    provider=llm,
-                    model=chosen_model,
-                    library=library,
-                    briefing_context=briefing_text,
-                )
-                for event in pipeline.iter_events(transcript_obj):
-                    payload = {k: v for k, v in event.data.items() if k != "result"}
-                    if event.name == "complete":
-                        # Persist before yielding so a client disconnect at
-                        # this point can't lose the finished rerun.
-                        final_result = event.data.get("result")
-                        if final_result is not None:
-                            saved_payload = persist(final_result, t0)
-                    yield _sse_format(event.name, payload)
-            except Exception as exc:
-                yield _sse_format("error", {"detail": f"pipeline error: {exc}"})
-                return
-            finally:
-                library.close()
-
-            yield _sse_format(
-                "saved",
-                saved_payload
-                or {"project_slug": None, "rerun_of": slug, "actual_cost": None},
-            )
-
-        return StreamingResponse(
-            event_stream(),
-            media_type="text/event-stream",
-            headers={
-                "Cache-Control": "no-cache",
-                "X-Accel-Buffering": "no",
-                "Connection": "keep-alive",
-            },
+        return stream_edit(
+            state, transcript_obj, llm=llm, model=chosen_model, provider=provider_choice,
+            input_text=input_text, title=title, briefing=briefing_text, rerun_of=slug,
         )
 
     @router.get("/api/projects/{slug}/transcript.md")
@@ -299,14 +213,13 @@ def build_router(state: AppState) -> APIRouter:
         if not store.exists(slug):
             raise HTTPException(404, "not found")
         project = store.open(slug)
-        for path in project.raw_dir.glob("input.*"):
-            return Response(
-                content=path.read_bytes(),
-                media_type="application/octet-stream",
-                headers={
-                    "Content-Disposition": f'attachment; filename="{path.name}"',
-                },
-            )
-        raise HTTPException(404, "no input file stored")
+        path = project.input_path()
+        if path is None:
+            raise HTTPException(404, "no input file stored")
+        return Response(
+            content=path.read_bytes(),
+            media_type="application/octet-stream",
+            headers={"Content-Disposition": f'attachment; filename="input{path.suffix.lower()}"'},
+        )
 
     return router

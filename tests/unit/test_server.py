@@ -1325,3 +1325,66 @@ def test_export_docx_returns_binary(app_client) -> None:
     assert "officedocument" in res.headers["content-type"]
     # .docx files are zip archives — first bytes are PK.
     assert res.content[:2] == b"PK"
+
+
+@pytest.mark.parametrize("endpoint", ["run", "run-stream"])
+def test_invalid_srt_is_rejected_before_model_call(app_client, endpoint):
+    client, stub = app_client
+    response = client.post(f"/api/{endpoint}", json={"transcript": "bad subtitle", "format": "srt"})
+    assert response.status_code == 400
+    assert stub.calls == []
+
+
+def test_markdown_alias_survives_file_upload_and_replay(app_client):
+    client, stub = app_client
+    original = b"## Summary\nremove from prompt\n## Transcript\nSpeaker 1: Keep this."
+    response = client.post("/api/run-file", files={"file": ("meeting.markdown", original, "text/markdown")})
+    assert response.status_code == 200
+    project = "/api/projects/" + response.json()["project_slug"]
+    assert client.get(project).json()["format"] == "md"
+    assert client.get(project + "/input").content == original
+    assert client.post(project + "/rerun", json={}).status_code == 200
+    assert len(stub.calls) == 4
+    for messages in stub.calls[::2]:
+        assert "Keep this." in messages[-1].content
+        assert "remove from prompt" not in messages[-1].content
+
+
+def test_docx_original_can_be_downloaded_from_history(app_client):
+    from io import BytesIO
+
+    from docx import Document
+
+    client, _ = app_client
+    stream = BytesIO()
+    doc = Document()
+    doc.add_paragraph("Speaker 1: Hello.")
+    doc.save(stream)
+    data = stream.getvalue()
+    response = client.post("/api/run-file", files={"file": ("会议记录.docx", data)})
+    assert response.status_code == 200
+    project = "/api/projects/" + response.json()["project_slug"]
+    assert client.get(project).json()["raw_input"] == ""
+    result = client.get(project + "/input")
+    assert result.status_code == 200
+    assert result.content == data
+
+
+@pytest.mark.parametrize("rerun", [False, True])
+def test_failed_stream_never_reports_a_saved_project(app_client, monkeypatch, rerun):
+    client, stub = app_client
+    payload = {"transcript": "Speaker 1: sample."}
+    path = "/api/run-stream"
+    if rerun:
+        slug = client.post("/api/run", json=payload).json()["project_slug"]
+        path = f"/api/projects/{slug}/rerun"
+        payload = {}
+
+    def fail(*args, **kwargs):
+        raise RuntimeError("simulated provider failure")
+
+    monkeypatch.setattr(stub, "chat_with_progress", fail)
+    response = client.post(path, json=payload)
+    assert "event: error" in response.text
+    assert "event: saved" not in response.text and "event: complete" not in response.text
+    assert len(client.get("/api/projects").json()["projects"]) == int(rerun)

@@ -116,17 +116,20 @@ class Project:
         output_tokens: int,
         duration_sec: float | None = None,
         num_chunks: int = 1,
+        rerun_of: str | None = None,
+        actual_cost: dict | None = None,
         self_review: dict[str, list[dict[str, object]]] | None = None,
     ) -> None:
         """Persist a single pipeline run as the project's content."""
         self.ensure_dirs()
 
         ext = (format_ or "txt").lower()
-        if ext == "json" or ext == "txt" or ext == "md" or ext == "srt" or ext == "vtt":
-            input_name = f"input.{ext}"
-        else:
-            input_name = input_filename or f"input.{ext}"
-        input_path = self.raw_dir / input_name
+        if not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", ext):
+            raise ValueError("Invalid input format")
+        # Store all formats at a predictable path, including uploaded Word files.
+        # Keep the original filename as display metadata only.
+        input_path = self.raw_dir / f"input.{ext}"
+        input_name = (input_filename or "").replace("\\", "/").split("/")[-1] or input_path.name
         if input_bytes is not None:
             input_path.write_bytes(input_bytes)
         elif input_text is not None:
@@ -173,6 +176,8 @@ class Project:
                 "duration_sec": duration_sec,
                 "created_at": dt.datetime.now().isoformat(timespec="seconds"),
                 "input_filename": input_name,
+                **({"rerun_of": rerun_of} if rerun_of else {}),
+                **({"actual_cost": actual_cost} if actual_cost is not None else {}),
             }
         )
 
@@ -224,15 +229,7 @@ class Project:
         briefing = (
             self.briefing_path.read_text(encoding="utf-8") if self.briefing_path.is_file() else ""
         )
-        # Best-effort raw input
-        raw_input = ""
-        for p in self.raw_dir.glob("input.*"):
-            try:
-                raw_input = p.read_text(encoding="utf-8")
-                break
-            except (UnicodeDecodeError, OSError):
-                # binary (e.g. .docx) — skip in detail; client downloads separately
-                break
+        original = self.read_input()
 
         return {
             **meta,
@@ -241,26 +238,40 @@ class Project:
             "self_review": review if isinstance(review, dict) else None,
             "suggestions": suggestions,
             "briefing": briefing,
-            "raw_input": raw_input,
+            "raw_input": original[0] if original else "",
         }
 
     def delete(self) -> None:
         if self.root.exists():
             shutil.rmtree(self.root)
 
-    def read_input(self) -> tuple[str, str] | None:
-        """Read the raw input text + format extension back.
+    def input_path(self) -> Path | None:
+        """Locate the stored input, including files saved under a legacy upload name."""
+        meta = self.read_meta()
+        ext = meta.get("format")
+        if isinstance(ext, str) and re.fullmatch(r"[a-zA-Z0-9_-]+", ext):
+            path = self.raw_dir / f"input.{ext.lower()}"
+            if path.is_file() and not path.is_symlink():
+                return path
+        legacy = meta.get("input_filename")
+        if isinstance(legacy, str) and Path(legacy).name == legacy and "\\" not in legacy:
+            path = self.raw_dir / legacy
+            if path.is_file() and not path.is_symlink():
+                return path
+        return next(
+            (p for p in sorted(self.raw_dir.glob("input.*")) if p.is_file() and not p.is_symlink()),
+            None,
+        )
 
-        Returns ``None`` for binary inputs (e.g. .docx) or missing files —
-        rerun is only meaningful when we can replay the original text.
-        """
-        for p in self.raw_dir.glob("input.*"):
-            ext = p.suffix.lstrip(".")
-            try:
-                return p.read_text(encoding="utf-8"), ext
-            except (UnicodeDecodeError, OSError):
-                return None
-        return None
+    def read_input(self) -> tuple[str, str] | None:
+        """Return the original text and its format for display and replay."""
+        path = self.input_path()
+        if path is None or path.suffix.lower() == ".docx":
+            return None
+        try:
+            return path.read_text(encoding="utf-8-sig"), path.suffix[1:].lower()
+        except (UnicodeDecodeError, OSError):
+            return None
 
     def read_briefing(self) -> str:
         if self.briefing_path.is_file():
