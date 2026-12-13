@@ -73,17 +73,11 @@ def build_router(state: AppState) -> APIRouter:
             project.save_run(
                 title=title,
                 format_=format_,
-                provider=result.provider,
-                model=result.model,
+                **result.as_dict(),
                 input_text=save_input_text,
                 input_bytes=save_input_bytes,
                 input_filename=save_input_filename,
                 briefing=briefing or "",
-                edited_markdown=result.edited_markdown,
-                change_log=result.change_log,
-                suggestions=result.suggestions,
-                input_tokens=result.input_tokens,
-                output_tokens=result.output_tokens,
                 duration_sec=duration,
             )
             project_slug = project.slug
@@ -92,14 +86,7 @@ def build_router(state: AppState) -> APIRouter:
             project_slug = None
 
         return RunResponse(
-            edited_markdown=result.edited_markdown,
-            change_log=result.change_log,
-            suggestions=result.suggestions,
-            input_tokens=result.input_tokens,
-            output_tokens=result.output_tokens,
-            model=result.model,
-            provider=result.provider,
-            num_chunks=result.num_chunks,
+            **result.as_dict(),
             project_slug=project_slug,
         )
 
@@ -184,15 +171,9 @@ def build_router(state: AppState) -> APIRouter:
                 project.save_run(
                     title=req.title,
                     format_=fmt,
-                    provider=final_result.provider,
-                    model=final_result.model,
+                    **final_result.as_dict(),
                     input_text=req.transcript,
                     briefing=req.briefing or "",
-                    edited_markdown=final_result.edited_markdown,
-                    change_log=final_result.change_log,
-                    suggestions=final_result.suggestions,
-                    input_tokens=final_result.input_tokens,
-                    output_tokens=final_result.output_tokens,
                     duration_sec=duration,
                 )
                 # Augment meta with the actual cost so it shows up later

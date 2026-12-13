@@ -507,15 +507,9 @@ def projects_rerun(
     new_project.save_run(
         title=orig_meta.get("title"),
         format_=fmt,
-        provider=result.provider,
-        model=result.model,
+        **result.as_dict(),
         input_text=input_text,
         briefing=briefing_text,
-        edited_markdown=result.edited_markdown,
-        change_log=result.change_log,
-        suggestions=result.suggestions,
-        input_tokens=result.input_tokens,
-        output_tokens=result.output_tokens,
     )
     meta = new_project.read_meta()
     meta["rerun_of"] = slug

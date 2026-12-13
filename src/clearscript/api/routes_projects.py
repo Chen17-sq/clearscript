@@ -198,15 +198,9 @@ def build_router(state: AppState) -> APIRouter:
                 new_project.save_run(
                     title=title,
                     format_=fmt,
-                    provider=final_result.provider,
-                    model=final_result.model,
+                    **final_result.as_dict(),
                     input_text=input_text,
                     briefing=briefing_text,
-                    edited_markdown=final_result.edited_markdown,
-                    change_log=final_result.change_log,
-                    suggestions=final_result.suggestions,
-                    input_tokens=final_result.input_tokens,
-                    output_tokens=final_result.output_tokens,
                     duration_sec=duration,
                 )
                 # Stamp the provenance back-link so the UI can show

@@ -11,6 +11,7 @@ Each project lives under ``<projects_root>/<slug>/``::
     │   ├── transcript.md    # cleaned output
     │   └── transcript.docx  # generated on demand
     ├── change_log.json      # every edit the model made
+    ├── self_review.json     # review findings, when available
     └── suggestions.json     # Mode B library suggestions
 
 The pipeline writes through ``Project.save_run`` so swapping storage backends
@@ -50,6 +51,10 @@ class Project:
     @property
     def change_log_path(self) -> Path:
         return self.root / "change_log.json"
+
+    @property
+    def self_review_path(self) -> Path:
+        return self.root / "self_review.json"
 
     @property
     def suggestions_path(self) -> Path:
@@ -110,6 +115,8 @@ class Project:
         input_tokens: int,
         output_tokens: int,
         duration_sec: float | None = None,
+        num_chunks: int = 1,
+        self_review: dict[str, list[dict[str, object]]] | None = None,
     ) -> None:
         """Persist a single pipeline run as the project's content."""
         self.ensure_dirs()
@@ -143,6 +150,13 @@ class Project:
             encoding="utf-8",
         )
 
+        if self_review is not None:
+            self.self_review_path.write_text(
+                json.dumps(self_review, ensure_ascii=False, indent=2), encoding="utf-8"
+            )
+        else:
+            self.self_review_path.unlink(missing_ok=True)
+
         self.write_meta(
             {
                 "slug": self.slug,
@@ -153,6 +167,7 @@ class Project:
                 "input_tokens": input_tokens,
                 "output_tokens": output_tokens,
                 "total_tokens": input_tokens + output_tokens,
+                "num_chunks": num_chunks,
                 "change_count": len(change_log),
                 "suggestion_count": len(suggestions),
                 "duration_sec": duration_sec,
@@ -200,6 +215,12 @@ class Project:
             if self.suggestions_path.is_file()
             else []
         )
+        try:
+            review = json.loads(self.self_review_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            # Older projects have no review file. A failed review should never
+            # prevent opening the original and edited transcripts.
+            review = None
         briefing = (
             self.briefing_path.read_text(encoding="utf-8") if self.briefing_path.is_file() else ""
         )
@@ -217,6 +238,7 @@ class Project:
             **meta,
             "cleaned_markdown": cleaned_md,
             "change_log": change_log,
+            "self_review": review if isinstance(review, dict) else None,
             "suggestions": suggestions,
             "briefing": briefing,
             "raw_input": raw_input,
